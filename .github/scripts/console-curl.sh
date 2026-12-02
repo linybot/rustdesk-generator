@@ -20,10 +20,11 @@ CONSOLE_CA_CERT="${CONSOLE_CA_CERT:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd
 console_curl() {
   local url="${1:?url required}"
   shift || true
+  local max_time="${CONSOLE_CURL_MAX_TIME:-300}"
   local -a base=(
     -fsS
     --connect-timeout 20
-    --max-time 300
+    --max-time "${max_time}"
     -H "X-Build-Token: ${BUILD_TOKEN:?build-token required}"
   )
   local rc=0
