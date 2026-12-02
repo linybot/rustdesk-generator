@@ -582,19 +582,29 @@ def patch_mediator(root):
                             if standby && SHOULD_EXIT.load(Ordering::SeqCst) {
                                 return;
                             }
-                            if let Err(err) = Self::start(server.clone(), host.clone()).await {
-                                let err = format!("rendezvous mediator error: {err}");
-                                // When user reboot, there might be below error, waiting too long
-                                // (CONNECT_TIMEOUT 18s) will make user think there is bug
-                                if err.contains("10054") || err.contains("11001") {
-                                    // No such host is known. (os error 11001)
-                                    // An existing connection was forcibly closed by the remote host. (os error 10054): also happens for UDP
-                                    *timeout.write().unwrap() = 3000;
+                            match Self::start(server.clone(), host.clone()).await {
+                                Ok(_) => {
+                                    // A standby registration dropped: retry it
+                                    // without disturbing the healthy primary.
+                                    if standby {
+                                        sleep(20.0).await;
+                                        continue;
+                                    }
                                 }
-                                log::error!("{err}");
-                                if standby {
-                                    sleep(20.0).await;
-                                    continue;
+                                Err(err) => {
+                                    let err = format!("rendezvous mediator error: {err}");
+                                    // When user reboot, there might be below error, waiting too long
+                                    // (CONNECT_TIMEOUT 18s) will make user think there is bug
+                                    if err.contains("10054") || err.contains("11001") {
+                                        // No such host is known. (os error 11001)
+                                        // An existing connection was forcibly closed by the remote host. (os error 10054): also happens for UDP
+                                        *timeout.write().unwrap() = 3000;
+                                    }
+                                    log::error!("{err}");
+                                    if standby {
+                                        sleep(20.0).await;
+                                        continue;
+                                    }
                                 }
                             }
                             // SHOULD_EXIT here is to ensure once one exits, the others also exit.
