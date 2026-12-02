@@ -408,8 +408,13 @@ pub fn host_rotation_init() {
             if let Some(i) = pin_index {
                 st.index = i;
                 st.pinned = Some(stored_pin.clone());
-            } else if st.index >= servers.len() {
-                st.index = 0;
+            } else {
+                // No pin, or the pinned node is no longer part of the
+                // deployment: resume rolling from the current position.
+                st.pinned = None;
+                if st.index >= servers.len() {
+                    st.index = 0;
+                }
             }
             st.servers = servers;
             return;
