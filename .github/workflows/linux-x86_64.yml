@@ -156,7 +156,7 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.backend-url != '' }}
         shell: bash
         run: |
-          find . -name "custom.txt" -type f | while read -r f; do
+          find . -path ./custom-config -prune -o -name "custom.txt" -type f -print | while read -r f; do
             dir=$(dirname "$f")
             mv "$f" "$dir/databk.txt"
           done

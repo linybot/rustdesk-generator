@@ -13,6 +13,7 @@ CONFIG_URL="${BACKEND_URL}/config"
 BUILD_TOKEN="${2:?build-token required}"
 OUTPUT_DIR="${3:?output-dir required}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="${GITHUB_WORKSPACE:-$(pwd)}"
 
 # shellcheck source=console-curl.sh
 . "${SCRIPT_DIR}/console-curl.sh"
@@ -51,15 +52,21 @@ if [ -n "${LOGOS}" ]; then
 else
   echo "No logos to download"
 fi
+
+# [liny-embedded] Compile the signed config into the binary. Upstream only
+# reads custom.txt from disk, which Android never provides, so the config was
+# silently ignored there. Runs before the multi-node patch; no-op when empty.
+python3 "${SCRIPT_DIR}/apply-embedded-config.py" "${REPO_ROOT}" "${OUTPUT_DIR}/custom.txt"
+
 # [liny-multinode] Turn the custom client into a multi-node client.
 # The two rendezvous nodes share the hbbs key; the client probes them in
 # parallel and fails over when one node is down or does not know the peer.
 if [ "${MULTINODE_ENABLED:-1}" = "1" ]; then
-  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  REPO_ROOT="${GITHUB_WORKSPACE:-$(pwd)}"
   # Bake the hbbs public key (and the fallback relay) into the client so the
   # console build form can leave ID server / relay / key empty.
-  RUSTDESK_PUB_KEY="${RUSTDESK_PUB_KEY:-${PUBLIC_KEY:-}}" \
+  # NOTE: never fall back to PUBLIC_KEY here - that is the console signing key,
+  # not the hbbs key, and baking it leaves every client unable to connect.
+  RUSTDESK_PUB_KEY="${RUSTDESK_PUB_KEY:-}" \
   RUSTDESK_RELAY_SERVER="${RUSTDESK_RELAY_SERVER:-rust.linybot.top:21117}" \
   python3 "${SCRIPT_DIR}/apply-multinode.py" "${REPO_ROOT}" "${MULTINODE_SERVERS:-linybot.top,rust.linybot.top}"
 fi
