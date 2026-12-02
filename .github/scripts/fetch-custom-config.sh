@@ -12,11 +12,15 @@ BACKEND_URL="${1:?backend-url required}"
 CONFIG_URL="${BACKEND_URL}/config"
 BUILD_TOKEN="${2:?build-token required}"
 OUTPUT_DIR="${3:?output-dir required}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# shellcheck source=console-curl.sh
+. "${SCRIPT_DIR}/console-curl.sh"
 
 mkdir -p "${OUTPUT_DIR}/logos"
 
 # Fetch build config (custom.txt, public key, logo list)
-CONFIG_RESPONSE=$(curl -fsS -H "X-Build-Token: ${BUILD_TOKEN}" "${CONFIG_URL}")
+CONFIG_RESPONSE=$(console_curl "${CONFIG_URL}")
 
 # Extract custom.txt content
 CUSTOM_TXT=$(echo "${CONFIG_RESPONSE}" | python3 -c "import json,sys; sys.stdout.write(json.load(sys.stdin).get('customTxt',''))")
@@ -41,7 +45,7 @@ LOGOS=$(echo "${CONFIG_RESPONSE}" | python3 -c "import json,sys; logos=json.load
 if [ -n "${LOGOS}" ]; then
   for LOGO in ${LOGOS}; do
     LOGO_URL="${BACKEND_URL}/logo/${LOGO}"
-    curl -fsS -H "X-Build-Token: ${BUILD_TOKEN}" -o "${OUTPUT_DIR}/logos/${LOGO}" "${LOGO_URL}"
+    console_curl "${LOGO_URL}" -o "${OUTPUT_DIR}/logos/${LOGO}"
     echo "Downloaded logo: ${LOGO}"
   done
 else

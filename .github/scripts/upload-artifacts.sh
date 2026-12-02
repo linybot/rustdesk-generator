@@ -11,6 +11,10 @@ set -euo pipefail
 BACKEND_URL="${1:?backend-url required}"
 BUILD_TOKEN="${2:?build-token required}"
 ARTIFACT_DIR="${3:?artifact-dir required}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# shellcheck source=console-curl.sh
+. "${SCRIPT_DIR}/console-curl.sh"
 
 FILES_ARGS=()
 for f in "$ARTIFACT_DIR"/*; do
@@ -22,6 +26,4 @@ if [ "${#FILES_ARGS[@]}" -eq 0 ]; then
   exit 0
 fi
 
-curl -fsS -X POST "${BACKEND_URL}/upload" \
-  -H "X-Build-Token: ${BUILD_TOKEN}" \
-  "${FILES_ARGS[@]}"
+console_curl "${BACKEND_URL}/upload" -X POST "${FILES_ARGS[@]}"
