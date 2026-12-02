@@ -156,7 +156,7 @@ jobs:
           done
 
       - name: Import the codesign cert
-        if: env.MACOS_P12_BASE64 != null && env.SKIP_BUILD != 'true'
+        if: env.MACOS_P12_BASE64 != '' && env.SKIP_BUILD != 'true'
         uses: apple-actions/import-codesign-certs@253ddeeac23f2bdad1646faac5c8c2832e800071 # v1
         with:
           p12-file-base64: ${{ secrets.MACOS_P12_BASE64 }}
@@ -164,13 +164,13 @@ jobs:
           keychain: rustdesk
 
       - name: Check sign and import sign key
-        if: env.MACOS_P12_BASE64 != null && env.SKIP_BUILD != 'true'
+        if: env.MACOS_P12_BASE64 != '' && env.SKIP_BUILD != 'true'
         run: |
           security default-keychain -s rustdesk.keychain
           security find-identity -v
 
       - name: Import notarize key
-        if: env.MACOS_P12_BASE64 != null && env.SKIP_BUILD != 'true'
+        if: env.MACOS_P12_BASE64 != '' && env.SKIP_BUILD != 'true'
         uses: timheuer/base64-to-file@adaa40c0c581f276132199d4cf60afa07ce60eac # v1.2
         with:
           # https://gregoryszorc.com/docs/apple-codesign/stable/apple_codesign_rcodesign.html#notarizing-and-stapling
@@ -179,7 +179,7 @@ jobs:
           encodedString: ${{ secrets.MACOS_NOTARIZE_JSON }}
 
       - name: Install rcodesign tool
-        if: env.MACOS_P12_BASE64 != null && env.SKIP_BUILD != 'true'
+        if: env.MACOS_P12_BASE64 != '' && env.SKIP_BUILD != 'true'
         shell: bash
         run: |
           pushd /tmp
@@ -344,7 +344,7 @@ jobs:
           path: rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.dmg # can not upload the directory directly or tar.gz, which destroy the link structure, causing the codesign failed
 
       - name: Codesign app and create signed dmg
-        if: env.MACOS_P12_BASE64 != null
+        if: env.MACOS_P12_BASE64 != ''
         run: |
           # Patch create-dmg to give more attempts to unmount image
           CREATE_DMG="$(command -v create-dmg)"
