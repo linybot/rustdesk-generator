@@ -53,5 +53,9 @@ fi
 if [ "${MULTINODE_ENABLED:-1}" = "1" ]; then
   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   REPO_ROOT="${GITHUB_WORKSPACE:-$(pwd)}"
+  # Bake the hbbs public key (and the fallback relay) into the client so the
+  # console build form can leave ID server / relay / key empty.
+  RUSTDESK_PUB_KEY="${RUSTDESK_PUB_KEY:-${PUBLIC_KEY:-}}" \
+  RUSTDESK_RELAY_SERVER="${RUSTDESK_RELAY_SERVER:-rust.linybot.top:21117}" \
   python3 "${SCRIPT_DIR}/apply-multinode.py" "${REPO_ROOT}" "${MULTINODE_SERVERS:-linybot.top,rust.linybot.top}"
 fi

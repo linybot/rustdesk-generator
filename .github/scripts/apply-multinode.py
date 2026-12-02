@@ -25,6 +25,15 @@ import sys
 
 MARK = "[liny-multinode]"
 
+# Deployment defaults baked into the client. They let the console build form
+# stay empty: the nodes come from RENDEZVOUS_SERVERS, the key from RS_PUB_KEY
+# and the relay from DEFAULT_RELAY_SERVER. Everything can still be overridden
+# either by the build-time env vars below or by the client's own settings.
+DEFAULT_PUB_KEY = "SWFEQJB82kMjR8xauUbYo72nnoLIlmVt661YfpDO2Nw="
+DEFAULT_RELAY_SERVER = "rust.linybot.top:21117"
+PUB_KEY = os.environ.get("RUSTDESK_PUB_KEY", "").strip() or DEFAULT_PUB_KEY
+RELAY_SERVER = os.environ.get("RUSTDESK_RELAY_SERVER", "").strip() or DEFAULT_RELAY_SERVER
+
 
 def read(path):
     with open(path, "r", encoding="utf-8") as f:
@@ -59,6 +68,10 @@ COMMON_BLOCK = r'''
 
 const FAILOVER_PROBE_TIMEOUT_MS: u64 = 3_000;
 const FAILOVER_CACHE_TTL_MS: u128 = 10_000;
+
+/// Relay used when neither the client config nor hbbs provides one. This is
+/// what makes the relay field optional in the console build form.
+pub const DEFAULT_RELAY_SERVER: &str = "{{RELAY_SERVER}}";
 
 lazy_static::lazy_static! {
     /// (probe timestamp, servers ordered by health then latency)
@@ -337,7 +350,24 @@ def patch_config(root, nodes):
             }
             return vec![s];
         }"""
-    text = sub_once(text, old, new, "config: keep standby nodes")
+    if "RENDEZVOUS_SERVERS.iter().any(|n| *n == host.as_str())" in text:
+        print(f"{MARK} config: keep standby nodes: already applied")
+    else:
+        text = sub_once(text, old, new, "config: keep standby nodes")
+
+    # Bake the server public key into the client, so a blank "Key" field in the
+    # console build form still talks to the self-hosted hbbs instead of falling
+    # back to the official RustDesk key.
+    if '"' in PUB_KEY:
+        raise SystemExit(f"{MARK} config: invalid public key {PUB_KEY!r}")
+    key_pattern = re.compile(r'pub const RS_PUB_KEY: &str = "[^"]*";')
+    if len(key_pattern.findall(text)) != 1:
+        raise SystemExit(f"{MARK} config: RS_PUB_KEY anchor not found exactly once")
+    if f'pub const RS_PUB_KEY: &str = "{PUB_KEY}";' not in text:
+        text = key_pattern.sub(f'pub const RS_PUB_KEY: &str = "{PUB_KEY}";', text, count=1)
+        print(f"{MARK} config: baked public key")
+    else:
+        print(f"{MARK} config: public key already baked")
     write(path, text)
 
 
@@ -351,8 +381,25 @@ def patch_common(root):
         "common: atomic import",
     )
     anchor = "pub async fn get_rendezvous_server(ms_timeout: u64) -> (String, Vec<String>, bool) {"
-    if COMMON_BLOCK not in text:
-        text = sub_once(text, anchor, COMMON_BLOCK + "\n" + anchor, "common: failover block")
+    block = COMMON_BLOCK.replace("{{RELAY_SERVER}}", RELAY_SERVER)
+    if "Liny multi-node rendezvous failover" not in text:
+        text = sub_once(text, anchor, block + "\n" + anchor, "common: failover block")
+    else:
+        print(f"{MARK} common: failover block already applied")
+        relay_pattern = re.compile(r'pub const DEFAULT_RELAY_SERVER: &str = "[^"]*";')
+        if relay_pattern.search(text):
+            text = relay_pattern.sub(
+                f'pub const DEFAULT_RELAY_SERVER: &str = "{RELAY_SERVER}";', text, count=1
+            )
+        else:
+            probe_anchor = """lazy_static::lazy_static! {
+    /// (probe timestamp, servers ordered by health then latency)"""
+            text = sub_once(
+                text,
+                probe_anchor,
+                f'pub const DEFAULT_RELAY_SERVER: &str = "{RELAY_SERVER}";\n\n' + probe_anchor,
+                "common: relay default",
+            )
     old = """    let c = if b.contains(&a) {
         b = b.drain(..).filter(|x| x != &a).collect();
         true
@@ -535,6 +582,32 @@ def patch_client(root):
 def patch_mediator(root):
     path = os.path.join(root, "src/rendezvous_mediator.rs")
     text = read(path)
+    relay_old = """    fn get_relay_server(&self, provided_by_rendezvous_server: String) -> String {
+        let mut relay_server = Config::get_option("relay-server");
+        if relay_server.is_empty() {
+            relay_server = provided_by_rendezvous_server;
+        }
+        if relay_server.is_empty() {
+            relay_server = crate::increase_port(&self.host, 1);
+        }
+        relay_server
+    }"""
+    relay_new = """    fn get_relay_server(&self, provided_by_rendezvous_server: String) -> String {
+        let mut relay_server = Config::get_option("relay-server");
+        if relay_server.is_empty() {
+            relay_server = provided_by_rendezvous_server;
+        }
+        // [liny-baked] Neither the client config nor hbbs named a relay, use
+        // the deployment relay baked in at build time instead of host:21117.
+        if relay_server.is_empty() {
+            relay_server = crate::common::DEFAULT_RELAY_SERVER.to_owned();
+        }
+        if relay_server.is_empty() {
+            relay_server = crate::increase_port(&self.host, 1);
+        }
+        relay_server
+    }"""
+    text = sub_once(text, relay_old, relay_new, "mediator: baked relay default")
     old = """                let mut futs = Vec::new();
                 let servers = Config::get_rendezvous_servers();
                 SHOULD_EXIT.store(false, Ordering::SeqCst);
