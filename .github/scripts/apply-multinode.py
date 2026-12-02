@@ -17,7 +17,9 @@ What it adds:
   * a controller that gets "ID does not exist" moves to the next node in the
     same dial, and remembers which node hosts the peer;
   * a host keeps registering on the healthy node when a standby node is down,
-    instead of the failed sibling tearing the whole registration down.
+    instead of the failed sibling tearing the whole registration down;
+  * an unauthenticated host rolls its registration across the deployment nodes
+    every 20 seconds until a controller reaches it, then pins that node.
 """
 import os
 import re
@@ -319,6 +321,225 @@ pub fn mark_rendezvous_server_down(host: &str) {
 }
 '''
 
+HOST_BLOCK = r'''
+// ---------------------------------------------------------------------------
+// Liny host-side rendezvous node rolling
+//
+// A client that is not signed in never acts as a controller: it is a host that
+// has to be found by somebody else. Each hbbs keeps its own ID registry, so a
+// host that registers on every node at once looks "present" on nodes that no
+// controller can reach it through. In automatic node mode such a host
+// registers on one node at a time and keeps rolling (node 1 -> node 2 -> ...)
+// until a controller actually reaches the ID. The successful node is pinned,
+// so the next start begins there instead of guessing again.
+// ---------------------------------------------------------------------------
+
+const HOST_ROTATE_INTERVAL_SECS: u64 = 20;
+const HOST_NODE_PIN_OPTION: &str = "host-node-pin";
+
+struct HostRotationState {
+    servers: Vec<String>,
+    index: usize,
+    since: Instant,
+    pinned: Option<String>,
+    ready: bool,
+}
+
+lazy_static::lazy_static! {
+    static ref HOST_ROTATION: Mutex<HostRotationState> = Mutex::new(HostRotationState {
+        servers: Vec::new(),
+        index: 0,
+        since: Instant::now(),
+        pinned: None,
+        ready: false,
+    });
+}
+
+static HOST_ROTATE_WATCHDOG: AtomicBool = AtomicBool::new(false);
+
+fn with_host_rotation<R>(f: impl FnOnce(&mut HostRotationState) -> R) -> R {
+    match HOST_ROTATION.lock() {
+        Ok(mut guard) => f(&mut guard),
+        Err(poisoned) => f(&mut poisoned.into_inner()),
+    }
+}
+
+/// Rolling only applies to an unauthenticated host in automatic node mode:
+/// a single node deployment, a node explicitly picked by the user, an explicit
+/// opt-out (`auto-rotate-host-node=N`) or a signed-in client all keep the
+/// normal multi-node registration.
+pub fn host_node_rolling_enabled() -> bool {
+    if use_ws() {
+        return false;
+    }
+    if !config::option2bool(
+        "auto-rotate-host-node",
+        &Config::get_option("auto-rotate-host-node"),
+    ) {
+        return false;
+    }
+    if !Config::get_option("custom-rendezvous-server").is_empty() {
+        return false;
+    }
+    if !LocalConfig::get_option("access_token").is_empty() {
+        return false;
+    }
+    Config::get_rendezvous_servers().len() > 1 && rendezvous_failover_enabled()
+}
+
+/// Initialise the rolling position, honouring the node that answered a
+/// controller last time.
+pub fn host_rotation_init() {
+    let servers = Config::get_rendezvous_servers();
+    let stored_pin = normalize_node(&Config::get_option(HOST_NODE_PIN_OPTION));
+    let pin_index = if stored_pin.is_empty() {
+        None
+    } else {
+        servers
+            .iter()
+            .position(|s| normalize_node(s) == stored_pin)
+    };
+    with_host_rotation(|st| {
+        if st.ready {
+            // The mediator restarts itself on every node switch and this
+            // function may run again. Keep the position `host_rotation_advance`
+            // just moved, otherwise the host would be pushed back to the first
+            // node and never actually rotate.
+            if let Some(i) = pin_index {
+                st.index = i;
+                st.pinned = Some(stored_pin.clone());
+            } else if st.index >= servers.len() {
+                st.index = 0;
+            }
+            st.servers = servers;
+            return;
+        }
+        st.servers = servers;
+        st.index = pin_index.unwrap_or(0);
+        st.since = Instant::now();
+        st.pinned = if pin_index.is_some() {
+            Some(stored_pin)
+        } else {
+            None
+        };
+        st.ready = true;
+    });
+}
+
+/// Forget the node a controller last reached us on and allow rolling again.
+pub fn clear_host_node_pin() {
+    Config::set_option(HOST_NODE_PIN_OPTION.to_owned(), String::new());
+    with_host_rotation(|st| {
+        st.pinned = None;
+        st.since = Instant::now();
+    });
+}
+
+/// Only one watchdog may run: every mediator restart may spawn a new one, and
+/// several watchdogs would advance the node twice per interval.
+pub fn host_rotation_watchdog_claim() -> bool {
+    !HOST_ROTATE_WATCHDOG.swap(true, Ordering::SeqCst)
+}
+
+/// The one node to register on right now. `None` means "use every configured
+/// node" (rolling disabled, or already pinned by a successful connection).
+pub fn host_rotation_target() -> Option<String> {
+    if !host_node_rolling_enabled() {
+        return None;
+    }
+    with_host_rotation(|st| {
+        if !st.ready || st.pinned.is_some() || st.servers.len() < 2 {
+            return None;
+        }
+        st.servers.get(st.index).cloned()
+    })
+}
+
+pub fn host_rotation_pinned() -> Option<String> {
+    with_host_rotation(|st| st.pinned.clone())
+}
+
+fn host_rotation_due() -> bool {
+    with_host_rotation(|st| {
+        st.ready
+            && st.pinned.is_none()
+            && st.since.elapsed().as_secs() >= HOST_ROTATE_INTERVAL_SECS
+    })
+}
+
+/// Leave the current node for the next one, round robin.
+pub fn host_rotation_advance() -> Option<String> {
+    with_host_rotation(|st| {
+        if !st.ready || st.servers.len() < 2 {
+            return None;
+        }
+        st.index = (st.index + 1) % st.servers.len();
+        st.since = Instant::now();
+        st.servers.get(st.index).cloned()
+    })
+}
+
+/// A controller reached this host over `server`: stop rolling and remember the
+/// node, so the next start begins there instead of guessing again.
+pub fn note_host_peer_connected(server: &str) {
+    let node = normalize_node(server);
+    if node.is_empty() {
+        return;
+    }
+    let stopped = with_host_rotation(|st| {
+        if st.pinned.is_some() {
+            return false;
+        }
+        st.pinned = Some(node.clone());
+        st.since = Instant::now();
+        true
+    });
+    if stopped {
+        Config::set_option(HOST_NODE_PIN_OPTION.to_owned(), node.clone());
+        log::info!(
+            "host node rolling: a controller reached us on {}, staying on it",
+            node
+        );
+    }
+}
+
+/// Keep the host moving between nodes until a controller finds it.
+pub async fn host_rotation_watchdog() {
+    if !host_node_rolling_enabled() {
+        HOST_ROTATE_WATCHDOG.store(false, Ordering::SeqCst);
+        return;
+    }
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        if host_rotation_pinned().is_some() {
+            log::info!("host node rolling: pinned, watchdog stops");
+            HOST_ROTATE_WATCHDOG.store(false, Ordering::SeqCst);
+            return;
+        }
+        if !host_node_rolling_enabled() {
+            // A signed-in account or a manual pick ends the rolling for good.
+            log::info!("host node rolling: disabled, watchdog stops");
+            HOST_ROTATE_WATCHDOG.store(false, Ordering::SeqCst);
+            return;
+        }
+        if !host_rotation_due() {
+            continue;
+        }
+        if let Some(next) = host_rotation_advance() {
+            log::info!(
+                "host node rolling: no controller yet, switching to {}",
+                next
+            );
+            // `rendezvous_mediator` is not compiled for iOS, where a host does
+            // not run at all.
+            #[cfg(not(any(target_os = "ios")))]
+            crate::rendezvous_mediator::RendezvousMediator::restart();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    }
+}
+'''
+
 
 def patch_config(root, nodes):
     path = os.path.join(root, "libs/hbb_common/src/config.rs")
@@ -374,12 +595,23 @@ def patch_config(root, nodes):
 def patch_common(root):
     path = os.path.join(root, "src/common.rs")
     text = read(path)
-    text = sub_once(
-        text,
-        "    sync::{Arc, Mutex, RwLock},",
-        "    sync::{\n        atomic::{AtomicUsize, Ordering},\n        Arc, Mutex, RwLock,\n    },",
-        "common: atomic import",
-    )
+    if "atomic::{AtomicBool, AtomicUsize, Ordering}," in text:
+        print(f"{MARK} common: atomic import already applied")
+    elif "        atomic::{AtomicUsize, Ordering}," in text:
+        # Upgrade a tree patched by an older revision of this script.
+        text = text.replace(
+            "        atomic::{AtomicUsize, Ordering},",
+            "        atomic::{AtomicBool, AtomicUsize, Ordering},",
+            1,
+        )
+        print(f"{MARK} common: atomic import upgraded")
+    else:
+        text = sub_once(
+            text,
+            "    sync::{Arc, Mutex, RwLock},",
+            "    sync::{\n        atomic::{AtomicBool, AtomicUsize, Ordering},\n        Arc, Mutex, RwLock,\n    },",
+            "common: atomic import",
+        )
     anchor = "pub async fn get_rendezvous_server(ms_timeout: u64) -> (String, Vec<String>, bool) {"
     block = COMMON_BLOCK.replace("{{RELAY_SERVER}}", RELAY_SERVER)
     if "Liny multi-node rendezvous failover" not in text:
@@ -400,6 +632,15 @@ def patch_common(root):
                 f'pub const DEFAULT_RELAY_SERVER: &str = "{RELAY_SERVER}";\n\n' + probe_anchor,
                 "common: relay default",
             )
+    if "Liny host-side rendezvous node rolling" not in text:
+        text = sub_once(
+            text,
+            anchor,
+            HOST_BLOCK + "\n" + anchor,
+            "common: host rotation block",
+        )
+    else:
+        print(f"{MARK} common: host rotation block already applied")
     old = """    let c = if b.contains(&a) {
         b = b.drain(..).filter(|x| x != &a).collect();
         true
@@ -608,6 +849,28 @@ def patch_mediator(root):
         relay_server
     }"""
     text = sub_once(text, relay_old, relay_new, "mediator: baked relay default")
+    if "crate::host_rotation_init();" not in text:
+        text = sub_once(
+            text,
+            """        check_zombie();
+        let server = new_server();
+        if config::option2bool("stop-service", &Config::get_option("stop-service")) {""",
+            """        check_zombie();
+        let server = new_server();
+        // [liny-multinode] Host-side node rolling: a client that is not signed
+        // in is a pure host, so it registers on one node at a time and keeps
+        // moving until a controller finds it there.
+        crate::host_rotation_init();
+        if crate::host_rotation_watchdog_claim() {
+            tokio::spawn(async move {
+                crate::host_rotation_watchdog().await;
+            });
+        }
+        if config::option2bool("stop-service", &Config::get_option("stop-service")) {""",
+            "mediator: host rotation init",
+        )
+    else:
+        print(f"{MARK} mediator: host rotation init already applied")
     old = """                let mut futs = Vec::new();
                 let servers = Config::get_rendezvous_servers();
                 SHOULD_EXIT.store(false, Ordering::SeqCst);
@@ -633,7 +896,15 @@ def patch_mediator(root):
                 }
                 join_all(futs).await;"""
     new = """                let mut futs = Vec::new();
-                let servers = Config::get_rendezvous_servers();
+                let mut servers = Config::get_rendezvous_servers();
+                // [liny-multinode] Rolling host: register on a single node, so
+                // a controller that cannot find the ID here is answered by the
+                // next node instead of by a node this host never joined.
+                if crate::host_node_rolling_enabled() {
+                    if let Some(target) = crate::host_rotation_target() {
+                        servers = vec![target];
+                    }
+                }
                 // [liny-multinode] A standby node that is down must not tear
                 // the healthy node's registration down: join_all waits for all
                 // siblings while one failure sets SHOULD_EXIT for the others.
@@ -687,7 +958,48 @@ def patch_mediator(root):
                     }));
                 }
                 join_all(futs).await;"""
-    text = sub_once(text, old, new, "mediator: standby retry")
+    if new in text:
+        print(f"{MARK} mediator: standby retry already applied")
+    elif "A standby node that is down must not tear" in text:
+        # A tree patched by an older revision that used a slightly different
+        # standby block: keep it instead of failing the whole build.
+        print(f"{MARK} mediator: standby retry already applied (legacy variant)")
+    else:
+        text = sub_once(text, old, new, "mediator: standby retry")
+    if "crate::host_rotation_target()" not in text:
+        # Upgrade a tree patched before host rolling existed.
+        text = sub_once(
+            text,
+            "                let servers = Config::get_rendezvous_servers();\n",
+            """                let mut servers = Config::get_rendezvous_servers();
+                if crate::host_node_rolling_enabled() {
+                    if let Some(target) = crate::host_rotation_target() {
+                        servers = vec![target];
+                    }
+                }
+""",
+            "mediator: rolling host single node",
+        )
+    else:
+        print(f"{MARK} mediator: rolling host single node already applied")
+    if "crate::note_host_peer_connected" not in text:
+        text = sub_once(
+            text,
+            """        // skip duplicate punch hole messages
+        if last.0 == peer_addr && last.1.elapsed().as_millis() < 100 {
+            return Ok(());
+        }""",
+            """        // skip duplicate punch hole messages
+        if last.0 == peer_addr && last.1.elapsed().as_millis() < 100 {
+            return Ok(());
+        }
+        // [liny-multinode] A controller reached this host over this node, stop
+        // rolling and start here next time.
+        crate::note_host_peer_connected(&self.host);""",
+            "mediator: pin node on punch hole",
+        )
+    else:
+        print(f"{MARK} mediator: pin node on punch hole already applied")
     write(path, text)
 
 
