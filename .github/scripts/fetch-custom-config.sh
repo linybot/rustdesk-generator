@@ -47,3 +47,11 @@ if [ -n "${LOGOS}" ]; then
 else
   echo "No logos to download"
 fi
+# [liny-multinode] Turn the custom client into a multi-node client.
+# The two rendezvous nodes share the hbbs key; the client probes them in
+# parallel and fails over when one node is down or does not know the peer.
+if [ "${MULTINODE_ENABLED:-1}" = "1" ]; then
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  REPO_ROOT="${GITHUB_WORKSPACE:-$(pwd)}"
+  python3 "${SCRIPT_DIR}/apply-multinode.py" "${REPO_ROOT}" "${MULTINODE_SERVERS:-linybot.top,rust.linybot.top}"
+fi
