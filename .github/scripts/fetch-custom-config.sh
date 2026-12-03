@@ -81,3 +81,7 @@ if [ "${MULTINODE_ENABLED:-1}" = "1" ]; then
   # node anywhere and cannot tell which node is pinned.
   python3 "${SCRIPT_DIR}/apply-node-tile.py" "${REPO_ROOT}"
 fi
+
+# [liny-embedded] Re-apply the compiled-in config patch last: the multi-node
+# patch rewrites src/common.rs and can drop the earlier edit. Idempotent.
+python3 "${SCRIPT_DIR}/apply-embedded-config.py" "${REPO_ROOT}" "${OUTPUT_DIR}/custom.txt"

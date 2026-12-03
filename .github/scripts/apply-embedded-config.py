@@ -40,6 +40,60 @@ BLOCK = """pub fn load_custom_client() {
 """
 
 
+FFI_PATH = os.path.join("src", "flutter_ffi.rs")
+
+FFI_INIT_ANCHOR = """    if custom_client_config.is_empty() {
+        crate::load_custom_client();
+    } else {"""
+
+FFI_INIT_BLOCK = """    if custom_client_config.is_empty() {
+        // __MARK__ Android has no readable custom.txt next to the executable,
+        // so load_custom_client() cannot see the signed config. Use the copy
+        // compiled into the binary via include_str! instead.
+        crate::read_custom_client(include_str!("../__FILE__").to_owned());
+    } else {"""
+
+FFI_START_ANCHOR = """        if let Ok(custom_client_config) = env.get_string(&custom_client_config) {
+            if !custom_client_config.is_empty() {
+                let custom_client_config: String = custom_client_config.into();
+                crate::read_custom_client(&custom_client_config);
+            }
+        }"""
+
+FFI_START_BLOCK = """        if let Ok(custom_client_config) = env.get_string(&custom_client_config) {
+            let custom_client_config: String = custom_client_config.into();
+            if !custom_client_config.is_empty() {
+                crate::read_custom_client(&custom_client_config);
+            } else {
+                // __MARK__ Java_ffi_FFI_startServer is the real Android entry
+                // point and is always called with an empty config, so this is
+                // where the compiled-in signed config must be applied.
+                crate::read_custom_client(include_str!("../__FILE__").to_owned());
+            }
+        }"""
+
+
+def patch_flutter_ffi(root):
+    path = os.path.join(root, FFI_PATH)
+    if not os.path.isfile(path):
+        print(MARK + " src/flutter_ffi.rs not found, skipped")
+        return
+    with open(path, "r", encoding="utf-8") as f:
+        text = f.read()
+    if MARK in text:
+        print(MARK + " src/flutter_ffi.rs already patched")
+        return
+    changed = 1
+    for anchor, block in ((FFI_INIT_ANCHOR, FFI_INIT_BLOCK), (FFI_START_ANCHOR, FFI_START_BLOCK)):
+        if anchor not in text:
+            changed = 0
+            continue
+        text = text.replace(anchor, block.replace("__MARK__", MARK).replace("__FILE__", EMBEDDED_FILE), 1)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    print(MARK + " patched src/flutter_ffi.rs (mainInit + startServer)" if changed else MARK + " src/flutter_ffi.rs partially patched")
+
+
 def main():
     if len(sys.argv) < 3:
         raise SystemExit("usage: apply-embedded-config.py <source-root> <custom.txt>")
@@ -69,16 +123,16 @@ def main():
 
     if MARK in text:
         print(MARK + " src/common.rs already patched")
-        return
+    else:
+        block = BLOCK.replace("__MARK__", MARK).replace("__FILE__", EMBEDDED_FILE)
+        if ANCHOR not in text:
+            raise SystemExit(MARK + " load_custom_client anchor not found in src/common.rs")
+        text = text.replace(ANCHOR, block, 1)
+        with open(common_path, "w", encoding="utf-8") as f:
+            f.write(text)
+        print(MARK + " patched src/common.rs load_custom_client")
 
-    block = BLOCK.replace("__MARK__", MARK).replace("__FILE__", EMBEDDED_FILE)
-    if ANCHOR not in text:
-        raise SystemExit(MARK + " load_custom_client anchor not found in src/common.rs")
-    text = text.replace(ANCHOR, block, 1)
-
-    with open(common_path, "w", encoding="utf-8") as f:
-        f.write(text)
-    print(MARK + " patched src/common.rs load_custom_client")
+    patch_flutter_ffi(root)
 
 
 if __name__ == "__main__":
