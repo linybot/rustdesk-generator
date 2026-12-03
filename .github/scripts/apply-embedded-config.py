@@ -50,7 +50,7 @@ FFI_INIT_BLOCK = """    if custom_client_config.is_empty() {
         // __MARK__ Android has no readable custom.txt next to the executable,
         // so load_custom_client() cannot see the signed config. Use the copy
         // compiled into the binary via include_str! instead.
-        crate::read_custom_client(include_str!("../__FILE__").to_owned());
+        crate::read_custom_client(include_str!("../__FILE__"));
     } else {"""
 
 FFI_START_ANCHOR = """        if let Ok(custom_client_config) = env.get_string(&custom_client_config) {
@@ -68,7 +68,7 @@ FFI_START_BLOCK = """        if let Ok(custom_client_config) = env.get_string(&c
                 // __MARK__ Java_ffi_FFI_startServer is the real Android entry
                 // point and is always called with an empty config, so this is
                 // where the compiled-in signed config must be applied.
-                crate::read_custom_client(include_str!("../__FILE__").to_owned());
+                crate::read_custom_client(include_str!("../__FILE__"));
             }
         }"""
 
