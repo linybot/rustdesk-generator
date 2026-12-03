@@ -58,6 +58,12 @@ fi
 # silently ignored there. Runs before the multi-node patch; no-op when empty.
 python3 "${SCRIPT_DIR}/apply-embedded-config.py" "${REPO_ROOT}" "${OUTPUT_DIR}/custom.txt"
 
+# [liny-dart-embedded] librustdesk.so can be restored from the template cache,
+# so a Rust-only patch is not guaranteed to reach the phone. The Dart layer is
+# always rebuilt: pass the same signed config through mainInit() so the Rust
+# core applies it via read_custom_client().
+python3 "${SCRIPT_DIR}/apply-embedded-config-dart.py" "${REPO_ROOT}" "${OUTPUT_DIR}/custom.txt"
+
 # [liny-multinode] Turn the custom client into a multi-node client.
 # The two rendezvous nodes share the hbbs key; the client probes them in
 # parallel and fails over when one node is down or does not know the peer.
