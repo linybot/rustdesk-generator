@@ -345,6 +345,15 @@ jobs:
             cp "${LOGO}" "${ASSETS_DIR}/$(basename "${LOGO}")"
             echo "Injected logo: $(basename "${LOGO}")"
           done
+          # [liny-custom-key] The template cache may supply a prebuilt
+          # librustdesk.so that still embeds the stock custom-client key, which
+          # makes signature verification reject our config entirely. Rewrite
+          # the key in the binary so the compiled-in config is actually applied.
+          if [ -f ./custom-config/public-key.txt ]; then
+            python3 generator-scripts/.github/scripts/patch-so-custom-key.py \
+              "./target/${{ matrix.job.target }}/release/liblibrustdesk.so" \
+              "$(cat ./custom-config/public-key.txt)"
+          fi
 
       - name: Build rustdesk
         shell: bash
