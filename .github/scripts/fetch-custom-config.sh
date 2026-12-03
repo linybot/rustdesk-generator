@@ -69,4 +69,9 @@ if [ "${MULTINODE_ENABLED:-1}" = "1" ]; then
   RUSTDESK_PUB_KEY="${RUSTDESK_PUB_KEY:-}" \
   RUSTDESK_RELAY_SERVER="${RUSTDESK_RELAY_SERVER:-rust.linybot.top:21117}" \
   python3 "${SCRIPT_DIR}/apply-multinode.py" "${REPO_ROOT}" "${MULTINODE_SERVERS:-linybot.top,rust.linybot.top}"
+
+  # [liny-node-tile] Surface the node list in the Android settings page.
+  # The Rust side fails over silently, but without a tile the user sees no
+  # node anywhere and cannot tell which node is pinned.
+  python3 "${SCRIPT_DIR}/apply-node-tile.py" "${REPO_ROOT}"
 fi
